@@ -67,7 +67,10 @@ PAGE_SIZE = 500
 # Names per link_instructors_bulk() call. Sized against the statement timeout
 # rather than against memory: each name costs a resolve_instructor(), so a
 # batch has to finish inside the timeout PostgREST enforces on the call.
-RESOLVE_BATCH = 250
+# 250 fitted when the alias table was small; at ~15,000 aliases a name costs
+# about 0.2s (the alias lookups scan by surname, unindexed), and 250 hit the
+# timeout in December 2026. --batch-size overrides.
+RESOLVE_BATCH = 25
 
 # Resolved names per apply_instructor_ids() call.
 #
@@ -132,7 +135,9 @@ def distinct_instructor_names(client) -> dict[str, dict]:
     return names
 
 
-def resolve_all(client, names: dict[str, dict], create_missing: bool) -> dict[str, int]:
+def resolve_all(
+    client, names: dict[str, dict], create_missing: bool, batch_size: int = RESOLVE_BATCH
+) -> dict[str, int]:
     """
     Run every distinct name through the SQL resolver, a batch at a time.
 
@@ -148,8 +153,8 @@ def resolve_all(client, names: dict[str, dict], create_missing: bool) -> dict[st
     methods: Counter = Counter()
     items = list(names.items())
 
-    for start in range(0, len(items), RESOLVE_BATCH):
-        chunk = items[start : start + RESOLVE_BATCH]
+    for start in range(0, len(items), batch_size):
+        chunk = items[start : start + batch_size]
         batch = [
             {
                 "name_norm": normalized,
@@ -181,7 +186,7 @@ def resolve_all(client, names: dict[str, dict], create_missing: bool) -> dict[st
                 resolved[entry["name_norm"]] = entry["instructor_id"]
                 methods["linked"] += 1
 
-        done = min(start + RESOLVE_BATCH, len(items))
+        done = min(start + batch_size, len(items))
         print(f"  resolved {done}/{len(items)} names ({methods['linked']} linked, {methods['queued']} queued)")
 
     return resolved
@@ -255,6 +260,12 @@ def main() -> None:
         help="Queue names with no similar candidate instead of creating a record for them",
     )
     parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=RESOLVE_BATCH,
+        help=f"Names per resolver call (default {RESOLVE_BATCH}); lower it on a statement timeout",
+    )
+    parser.add_argument(
         "--skip-refresh",
         action="store_true",
         help="Do not refresh the materialized views afterwards",
@@ -277,7 +288,7 @@ def main() -> None:
     create_missing = not (args.no_create_missing or args.dry_run)
     if args.dry_run:
         print("  (dry run: names with no similar instructor are queued, not created)")
-    resolved = resolve_all(client, names, create_missing)
+    resolved = resolve_all(client, names, create_missing, args.batch_size)
     report(names, resolved)
 
     if args.dry_run:

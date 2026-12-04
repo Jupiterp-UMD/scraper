@@ -149,7 +149,7 @@ without anything ever comparing name strings at query time.
 | Read by | `resolve_instructor()`, `refresh_section_instructor_slugs()` |
 | Public | no |
 
-### `instructor_match_queue` — 1,259 rows (1,159 open, December 2026)
+### `instructor_match_queue` — 146 open (December 2026, down from 1,159)
 
 Names the resolver refused to guess at: ones that resemble more than one
 existing record. A name that resembles nothing is created instead, by every
