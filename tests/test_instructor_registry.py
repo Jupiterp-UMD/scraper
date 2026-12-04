@@ -89,11 +89,13 @@ class FakeClient:
         self.queued = set(queued)  # normalized names the fake resolver queues
         self.link_calls: list[dict] = []
         self.next_id = 1000
+        self.rpc_calls: list[tuple[str, dict]] = []
 
     def table(self, name):
         return _Query()
 
     def rpc(self, name, params):
+        self.rpc_calls.append((name, params))
         return _Rpc(self, name, params)
 
     def answer(self, name, params):
@@ -152,6 +154,16 @@ def test_links_every_name_in_batches():
     assert (report.resolved, report.queued, report.section_links) == (5, 0, 5)
 
 
+def test_swap_is_told_the_scraped_term():
+    # Without the term the swap cannot tell the scrape has moved on, and the
+    # outgoing term is never carried into previous_term_courses.
+    client = FakeClient()
+    reconcile(client)
+
+    swaps = [params for name, params in client.rpc_calls if name == "swap_section_instructors"]
+    assert swaps == [{"p_term": TERM}]
+
+
 def test_counts_queued_names_and_leaves_them_unlinked():
     client = FakeClient(queued={normalize_name("Ada Lovelace")})
     report = reconcile(client)
@@ -195,6 +207,7 @@ def test_gives_up_after_the_last_attempt():
 if __name__ == "__main__":
     tests = [
         test_links_every_name_in_batches,
+        test_swap_is_told_the_scraped_term,
         test_counts_queued_names_and_leaves_them_unlinked,
         test_retries_a_gateway_timeout,
         test_retries_a_dropped_connection,

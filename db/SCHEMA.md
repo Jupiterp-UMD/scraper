@@ -179,8 +179,9 @@ decisions.
 ### `section_instructors` — 8,586 rows
 
 `(course_code, sec_code, instructor_id)`, the id-keyed companion to
-`sections.instructors[]`. Answers "which instructors are teaching right now"
-without a name match.
+`sections.instructors[]`. Answers "which instructors are teaching in the scraped
+term" without a name match. `term` records which term that is (NULL on rows
+written by a caller that passed none).
 
 It does not back `active_instructors`. It remains the
 foreign-key record tying sections to instructor ids, the source of the
@@ -190,8 +191,29 @@ per-candidate "sections now" count in triage, and CI's cross-check against
 | | |
 | :-- | :-- |
 | Written by | `swap_section_instructors()` only |
-| Read by | `instructor_match_queue_detail`, `scraper/ci.py` |
+| Read by | `instructor_match_queue_detail`, `instructor_recent_courses`, `scraper/ci.py` |
 | Public | no |
+
+### `previous_term_courses`
+
+`(term, instructor_id, course_code)` for the two most recent terms before the
+one in `section_instructors`. The cron scrapes the *coming* term from
+registration onward, so without this nothing records who is teaching the term
+still in session, and the review form could not offer a student the course they
+are sitting in.
+
+`swap_section_instructors(p_term)` carries the outgoing live rows over when the
+scraped term changes and trims to two terms, in the same transaction as the
+swap. A term the cron never scrapes (summer: it goes straight from spring to
+fall) is only here if loaded with `scripts/backfill_previous_term_courses.py`.
+Rows cascade with their instructor, so a merge drops the merged-away record's
+rows rather than moving them.
+
+| | |
+| :-- | :-- |
+| Written by | `swap_section_instructors()`, `scripts/backfill_previous_term_courses.py` |
+| Read by | `instructor_recent_courses` |
+| Public | yes |
 
 ### `section_instructors_staging` — 0 rows between scrapes
 
@@ -408,6 +430,7 @@ merge — leaves them stale until it is called.
 | `course_term_grades` | Grades per (course, term) | `/grades/summary` | yes |
 | `course_instructor_grades_all` | Unfiltered companion to the matview, including rows with no resolved instructor | `/grades/summary` | yes |
 | `instructor_term_grades` | Per-instructor, per-term totals | `/grades/summary` | yes |
+| `instructor_recent_courses` | Courses each instructor teaches in the scraped term or taught in the two before it, by slug. `section_instructors` ∪ `previous_term_courses` | `/v1/instructors/courses` | yes |
 | `dept_codes` | `select distinct left(course_code, 4) from courses`. Predates the migrations | `/deptList` | yes |
 | `instructor_match_queue_detail` | Open queue entries with candidates hydrated to JSON and each one's grade-row and section counts — the counts are what make triage a decision rather than a coin flip | `/v1/admin/instructors/queue` | no |
 | `instructor_match_auto_resolved` | Queue entries settled without a human; the review surface for `override_instructor_match()`. `outcome = created` (the record is newer than the queue entry) is the higher-risk set | *(no code consumer — SQL by hand)* | no |

@@ -188,7 +188,7 @@ def reconcile_instructors(
     report.created = max(0, _instructor_count(client) - known_before)
     report.resolved -= report.created
 
-    _rebuild_section_instructors(client, sections_data, resolved, report)
+    _rebuild_section_instructors(client, sections_data, resolved, report, term)
     _mark_active(client, list(resolved.values()), term)
 
     # `sections.instructor_slugs` is what lets the site link a professor from a
@@ -272,9 +272,17 @@ def _rebuild_section_instructors(
     sections_data: list[dict],
     resolved: dict[str, int],
     report: ReconcileReport,
+    term: int | None = None,
 ) -> None:
     """
     Replace `section_instructors` with what this scrape saw.
+
+    `term` is passed to the swap so it can tell when the scrape has moved to a
+    new term. When it has, the swap first files the outgoing rows in
+    `previous_term_courses`, which keeps the two most recent past terms. The
+    cron scrapes the coming term from registration onward, so without this,
+    nothing records who is teaching the term still in session -- and the review
+    form could not offer a student the course they are sitting in.
 
     Testudo data is a snapshot, so this table is a snapshot too - a professor
     who stopped teaching a section must disappear from it, which an upsert
@@ -339,7 +347,7 @@ def _rebuild_section_instructors(
     for chunk in _chunked(unique):
         client.table("section_instructors_staging").insert(chunk).execute()
 
-    applied = client.rpc("swap_section_instructors", {}).execute().data
+    applied = client.rpc("swap_section_instructors", {"p_term": term}).execute().data
     if applied is not None and int(applied) != len(unique):
         print(
             f"WARNING: staged {len(unique)} section links but the swap applied "
