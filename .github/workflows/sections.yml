@@ -6,6 +6,13 @@ on:
     schedule:
         - cron: '5,35 * * * *' # Runs every 30 minutes
 
+# Both scrape workflows share one group so their runs never overlap: they fill
+# the same staging table, and an overlapped swap would file one run's rows under
+# the other's term in previous_term_courses. Queued, not cancelled.
+concurrency:
+    group: testudo-scrape
+    cancel-in-progress: false
+
 jobs:
     run-scraper:
         runs-on: ubuntu-latest
@@ -29,5 +36,11 @@ jobs:
                 env:
                     DATABASE_URL: ${{ secrets.DATABASE_URL }}
                     DATABASE_KEY: ${{ secrets.DATABASE_KEY }}
+                # --term must match in sections.yml and courses.yml: the swap files
+                # the outgoing term into previous_term_courses whenever it changes,
+                # so two different values would flip it on every run. Bump both
+                # together. The bump is what carries the outgoing term over, so
+                # it must run on a scraper that passes --term to the swap
+                # (migration 20261203130000), or that term is never kept.
                 run: |
                     python3 main.py --term 202701 --sections

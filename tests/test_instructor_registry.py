@@ -84,12 +84,13 @@ class _Rpc:
 class FakeClient:
     """Just enough of `supabase.Client` for reconcile_instructors()."""
 
-    def __init__(self, failures=(), queued=()):
+    def __init__(self, failures=(), queued=(), swap_takes_term=True):
         self.failures = list(failures)  # raised by successive link_instructors_bulk calls
         self.queued = set(queued)  # normalized names the fake resolver queues
         self.link_calls: list[dict] = []
         self.next_id = 1000
         self.rpc_calls: list[tuple[str, dict]] = []
+        self.swap_takes_term = swap_takes_term  # False: migration 20261203130000 not applied
 
     def table(self, name):
         return _Query()
@@ -99,6 +100,9 @@ class FakeClient:
         return _Rpc(self, name, params)
 
     def answer(self, name, params):
+        if name == "swap_section_instructors" and params and not self.swap_takes_term:
+            raise APIError({"message": "Could not find the function", "code": "PGRST202",
+                            "hint": None, "details": None})
         if name != "link_instructors_bulk":
             return _Response()
         self.link_calls.append(params)
@@ -164,6 +168,27 @@ def test_swap_is_told_the_scraped_term():
     assert swaps == [{"p_term": TERM}]
 
 
+def test_swap_falls_back_when_the_database_takes_no_term():
+    # Scraper merged before its migration: PostgREST has only the zero-argument
+    # swap. Failing would skip _mark_active and the slug refresh on every run.
+    client = FakeClient(swap_takes_term=False)
+    reconcile(client)
+
+    swaps = [params for name, params in client.rpc_calls if name == "swap_section_instructors"]
+    assert swaps == [{"p_term": TERM}, {}]
+    assert any(name == "set_active_instructors" for name, _ in client.rpc_calls)
+
+
+def test_partial_scrape_does_not_record_its_term():
+    # A --department run filed as a whole term would stand in for everyone.
+    client = FakeClient()
+    with small_batches_no_delay():
+        registry.reconcile_instructors(SECTIONS, TERM, print_output=False, client=client, record_term=False)
+
+    swaps = [params for name, params in client.rpc_calls if name == "swap_section_instructors"]
+    assert swaps == [{}]
+
+
 def test_counts_queued_names_and_leaves_them_unlinked():
     client = FakeClient(queued={normalize_name("Ada Lovelace")})
     report = reconcile(client)
@@ -208,6 +233,8 @@ if __name__ == "__main__":
     tests = [
         test_links_every_name_in_batches,
         test_swap_is_told_the_scraped_term,
+        test_swap_falls_back_when_the_database_takes_no_term,
+        test_partial_scrape_does_not_record_its_term,
         test_counts_queued_names_and_leaves_them_unlinked,
         test_retries_a_gateway_timeout,
         test_retries_a_dropped_connection,

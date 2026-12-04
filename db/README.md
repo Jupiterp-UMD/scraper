@@ -12,6 +12,7 @@ There are three migrations:
 | `20260912200000_prod_baseline.sql` | Production's schema before the grade work: the dashboard-made `courses`, `sections`, `departments`, `instructors`, `user_data`, `dept_codes`, and the old `active_instructors` matview. Dumped with `supabase db dump --linked`. |
 | `20260912200959_grades_instructors_reviews.sql` | Everything the grade/PlanetTerp work adds. Replaces `grades/schema.sql` and the numbered `db/migrations/0001`–`0036` that `db/migrate.sh` applied during the rehearsal; those are in git history (last present at `b66e3ca`), with the reasoning behind most of it. |
 | `20260913020439_swap_section_instructors_safeupdate.sql` | Adds `where true` to the `delete` in `swap_section_instructors()`, which `pg_safeupdate` rejected on every scheduled sections run. See rule 4. |
+| `20261203130000_previous_term_courses.sql` | Keeps the courses each professor taught in the two terms before the scraped one, for the review picker. See the order of operations below. |
 
 Together they build the whole schema from an empty database. Production already
 has everything in the baseline, so there it is **marked as applied, never run**.
@@ -144,7 +145,7 @@ scrape against it fails at the staging swap:
 ```sql
 grant select, insert, update, delete on section_instructors_staging to service_role;
 grant execute on function set_active_instructors(bigint[], int),
-                          swap_section_instructors(),
+                          swap_section_instructors(int),
                           prune_rate_limits(interval) to service_role;
 ```
 
@@ -242,6 +243,26 @@ order: push `20261203120000_reduce_instructor_triage.sql`; run
 `scripts/backfill_instructor_ids.py`, which now creates a record for a name
 with nothing similar and closes the entries the merges unblocked.
 `tests/resolver_rules.sql` checks the resolver against a local database.
+
+Keeping the previous terms' courses (`20261203130000_previous_term_courses.sql`)
+must go in this order, because the scraper runs from `main` every 30 minutes
+and migrations are pushed by hand:
+
+| Step | What | Where |
+| :-- | :-- | :-- |
+| 1 | Push the migration, then reload PostgREST's schema cache | `supabase db push`, `notify pgrst, 'reload schema'` |
+| 2 | Run any pending `merge_duplicate_instructors.py --apply` batch first; merges copy rows to the survivor, but one mid-backfill fails the write | `scripts/merge_duplicate_instructors.py` |
+| 3 | Load the term in session, which the cron had already replaced | `scripts/backfill_previous_term_courses.py --term 202608` |
+| 4 | Merge the scraper change; the next run records its term | scraper PR |
+| 5 | Deploy the API (`/v1/instructors/courses`) | api PR |
+| 6 | Deploy the site | Jupiterp PR |
+
+The scraper falls back to the zero-argument swap if step 1 has not happened, so
+landing it early costs only the carry-over, not the run. The site falls back to
+`/v1/sections` on a 404, so it can land before or after the API. The workflows'
+`--term` bump from 202701 to 202708 (around March 2027) must come after step
+4, or Spring 2027 is never carried over. `tests/previous_term_courses.sql`
+checks the swap, the backfill function and the merge against a local database.
 
 Step 5 is the one that cannot be redone. PlanetTerp is no longer being updated
 and if it goes offline before the snapshot runs, the baseline ratings are gone

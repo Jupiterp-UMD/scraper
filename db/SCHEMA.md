@@ -194,24 +194,26 @@ per-candidate "sections now" count in triage, and CI's cross-check against
 | Read by | `instructor_match_queue_detail`, `instructor_recent_courses`, `scraper/ci.py` |
 | Public | no |
 
-### `previous_term_courses`
+### `previous_term_courses` — ~5,650 rows (Fall 2026 after the backfill)
 
 `(term, instructor_id, course_code)` for the two most recent terms before the
 one in `section_instructors`. The cron scrapes the *coming* term from
 registration onward, so without this nothing records who is teaching the term
 still in session, and the review form could not offer a student the course they
-are sitting in.
+are sitting in. Two terms cover the wait for grades: the term in session while
+the next is registered for, and the one before while its grades are still
+outstanding.
 
 `swap_section_instructors(p_term)` carries the outgoing live rows over when the
-scraped term changes and trims to two terms, in the same transaction as the
-swap. A term the cron never scrapes (summer: it goes straight from spring to
-fall) is only here if loaded with `scripts/backfill_previous_term_courses.py`.
-Rows cascade with their instructor, so a merge drops the merged-away record's
-rows rather than moving them.
+scraped term moves forward and trims to two terms, in the same transaction as
+the swap. A run for an older term leaves it untouched. A term the cron never
+carried over is loaded with `scripts/backfill_previous_term_courses.py`, Fall
+and Spring only: the review API rejects Summer and Winter terms.
+`merge_instructors()` copies a merged-away record's rows to the survivor.
 
 | | |
 | :-- | :-- |
-| Written by | `swap_section_instructors()`, `scripts/backfill_previous_term_courses.py` |
+| Written by | `swap_section_instructors()`, `replace_previous_term_courses()` (the backfill), `merge_instructors()` |
 | Read by | `instructor_recent_courses` |
 | Public | yes |
 
@@ -441,16 +443,19 @@ merge — leaves them stale until it is called.
 
 ## Things that bite
 
-**Seven tables must never be truncated**, and `scraper/db.py` raises rather
+**Eight tables must never be truncated**, and `scraper/db.py` raises rather
 than letting the nightly snapshot path touch them: `instructors`,
 `instructor_aliases`, `instructor_match_queue`, `section_instructors`,
-`grades`, `grade_ingests`, `reviews`. The guard exists because the
+`previous_term_courses`, `grades`, `grade_ingests`, `reviews`.
+`previous_term_courses` holds a term the cron can no longer see; only
+`scripts/backfill_previous_term_courses.py` puts it back. The guard exists because the
 `instructors` branch of that function was *removed* rather than never having
 existed, and copying the line above it is the obvious way to add a new table
 to the scrape.
 
-**Three foreign keys into `instructors` are `ON DELETE CASCADE`** —
-`instructor_aliases`, `reviews`, `section_instructors` — and
+**Four foreign keys into `instructors` are `ON DELETE CASCADE`** —
+`instructor_aliases`, `reviews`, `section_instructors`,
+`previous_term_courses` — and
 `instructor_match_queue.resolved_to` is `NO ACTION`. So deleting an instructor
 row destroys reviews and aliases, nulls grade attribution, and then fails
 anyway if that record ever answered a queue entry. Use `merge_instructors()`,
