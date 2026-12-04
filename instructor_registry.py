@@ -112,6 +112,8 @@ def reconcile_instructors(
     term: int | None,
     print_output: bool,
     client: "Client | None" = None,
+    *,
+    record_term: bool = True,
 ) -> ReconcileReport:
     """
     Resolve every instructor named in a section scrape and rebuild
@@ -121,6 +123,11 @@ def reconcile_instructors(
     this term is real, and making a human confirm each one every August would
     make the scrape unusable. The grade backfill deliberately does the
     opposite; see `scripts/backfill_instructors.py`.
+
+    `record_term=False` swaps without telling the database the term, so the
+    run cannot move `previous_term_courses`. For partial scrapes (`main.py
+    --department`): filed as a whole term, one department's sections would
+    stand in for everyone's.
     """
     report = ReconcileReport()
 
@@ -188,7 +195,7 @@ def reconcile_instructors(
     report.created = max(0, _instructor_count(client) - known_before)
     report.resolved -= report.created
 
-    _rebuild_section_instructors(client, sections_data, resolved, report)
+    _rebuild_section_instructors(client, sections_data, resolved, report, term if record_term else None)
     _mark_active(client, list(resolved.values()), term)
 
     # `sections.instructor_slugs` is what lets the site link a professor from a
@@ -272,9 +279,17 @@ def _rebuild_section_instructors(
     sections_data: list[dict],
     resolved: dict[str, int],
     report: ReconcileReport,
+    term: int | None = None,
 ) -> None:
     """
     Replace `section_instructors` with what this scrape saw.
+
+    `term` is passed to the swap so it can tell when the scrape has moved
+    forward. When it has, the swap first files the outgoing rows in
+    `previous_term_courses`, which keeps the two terms before the scraped one.
+    The cron scrapes the coming term from registration onward, so without this,
+    nothing records who is teaching the term still in session -- and the review
+    form could not offer a student the course they are sitting in.
 
     Testudo data is a snapshot, so this table is a snapshot too - a professor
     who stopped teaching a section must disappear from it, which an upsert
@@ -339,12 +354,39 @@ def _rebuild_section_instructors(
     for chunk in _chunked(unique):
         client.table("section_instructors_staging").insert(chunk).execute()
 
-    applied = client.rpc("swap_section_instructors", {}).execute().data
+    applied = _swap(client, term)
     if applied is not None and int(applied) != len(unique):
         print(
             f"WARNING: staged {len(unique)} section links but the swap applied "
             f"{applied}."
         )
+
+
+def _swap(client: "Client", term: int | None):
+    """
+    Call `swap_section_instructors`, with the term when the database takes one.
+
+    PGRST202 means PostgREST knows no function of that name taking `p_term`:
+    migration 20261203130000 is not applied yet, or its schema reload has not
+    happened. Failing here would come after `sections` was already replaced and
+    before `is_active` and the planner's slugs are refreshed, so every scheduled
+    run would leave those stale. Swap the old way instead, and say so.
+    """
+    from postgrest.exceptions import APIError
+
+    if term is None:
+        return client.rpc("swap_section_instructors", {}).execute().data
+    try:
+        return client.rpc("swap_section_instructors", {"p_term": term}).execute().data
+    except APIError as error:
+        if error.code != "PGRST202":
+            raise
+        print(
+            "WARNING: swap_section_instructors takes no term here (migration "
+            "20261203130000 not applied, or the schema cache not reloaded); "
+            "swapping without one, so nothing is carried into previous_term_courses."
+        )
+        return client.rpc("swap_section_instructors", {}).execute().data
 
 
 def _mark_active(client: "Client", instructor_ids: list[int], term: int | None) -> None:

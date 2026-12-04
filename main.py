@@ -18,6 +18,12 @@ def main():
     load_dotenv()
 
     args = parse_args()
+    if args.sections and not args.term:
+        # The swap records the scraped term on section_instructors and decides
+        # from it whether to carry the outgoing term into previous_term_courses.
+        # A run without one would leave the live rows termless, and the next
+        # term change would carry nothing over.
+        raise SystemExit("--sections requires --term")
 
     # Get depts, unless department is specified.
     if args.department:
@@ -57,7 +63,12 @@ def main():
         # rather than being guessed at. This replaces the nightly PlanetTerp
         # instructor scrape, which no longer exists.
         term = int(args.term) if args.term else None
-        report = reconcile_instructors(sections_data, term, args.print_output)
+        # A --department run is a partial scrape: it must not tell the swap
+        # its term, or the department would be filed as the whole term in
+        # previous_term_courses.
+        report = reconcile_instructors(
+            sections_data, term, args.print_output, record_term=not args.department
+        )
         print(f"Instructors: {report}")
 
 if __name__ == "__main__":
