@@ -5,7 +5,7 @@ grade table, then refresh the matviews.
 
     python3 scripts/backfill_instructor_ids.py --dry-run   # measure only
     python3 scripts/backfill_instructor_ids.py
-    python3 scripts/backfill_instructor_ids.py --create-missing
+    python3 scripts/backfill_instructor_ids.py --no-create-missing
 
 Run `--dry-run` FIRST and read the match rate it prints. That number decides
 how much manual work the rest of this migration actually carries, and it is
@@ -19,11 +19,22 @@ open for the duration and could not be resumed after an interruption. Here,
 every name is independent and re-running is free - names already linked resolve
 by exact alias hit on the second pass.
 
-By default new instructors are NOT created. A sixteen-year-old registrar
-spelling with no current section and nothing similar in the database is
-exactly the case where a human should look before a professor page appears at
-a permanent URL. `--create-missing` overrides that, and should only be used
-after the queue has been triaged once and the remainder is understood.
+New instructors are created by default, but only for a name with nothing
+similar in the database: no instructor or alias sharing its surname and a
+compatible first name (see first_names_compatible() in the migrations). Such a
+record starts inactive, and is listed with `outcome = 'created'` in
+`instructor_match_auto_resolved` for review. Anything that does resemble an
+existing record is still queued for a human.
+
+This used to be opt-in, on the theory that a moderator should look before a
+sixteen-year-old spelling got a professor page. In practice that left 913
+queue entries with no candidates, where the only available answer was
+"create" and a moderator knew nothing the resolver did not.
+`--no-create-missing` restores the old behaviour.
+
+`--dry-run` never creates. The bulk resolver writes as it resolves, so a dry
+run that created would not be a dry run; names that a real run would create
+are counted as queued instead.
 """
 
 from __future__ import annotations
@@ -239,9 +250,9 @@ def main() -> None:
         help="Resolve and report the match rate without writing instructor_id",
     )
     parser.add_argument(
-        "--create-missing",
+        "--no-create-missing",
         action="store_true",
-        help="Create instructor records for names with no similar candidate at all",
+        help="Queue names with no similar candidate instead of creating a record for them",
     )
     parser.add_argument(
         "--skip-refresh",
@@ -263,7 +274,10 @@ def main() -> None:
         return
 
     print(f"Resolving {len(names)} distinct names...")
-    resolved = resolve_all(client, names, args.create_missing)
+    create_missing = not (args.no_create_missing or args.dry_run)
+    if args.dry_run:
+        print("  (dry run: names with no similar instructor are queued, not created)")
+    resolved = resolve_all(client, names, create_missing)
     report(names, resolved)
 
     if args.dry_run:

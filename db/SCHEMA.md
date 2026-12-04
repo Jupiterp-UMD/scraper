@@ -149,9 +149,13 @@ without anything ever comparing name strings at query time.
 | Read by | `resolve_instructor()`, `refresh_section_instructor_slugs()` |
 | Public | no |
 
-### `instructor_match_queue` — 1,270 rows (254 open)
+### `instructor_match_queue` — 1,259 rows (1,159 open, December 2026)
 
-Names the resolver refused to guess at. `observed` plus a generated
+Names the resolver refused to guess at: ones that resemble more than one
+existing record. A name that resembles nothing is created instead, by every
+caller (inactive when it came from a registrar file), and a candidate whose
+spelled-out first name plainly differs ("Snehesh" for "Sudip") does not count
+as resembling; see `first_names_compatible()`. `observed` plus a generated
 `observed_norm`, the `source`, a `context` jsonb of `{course_code, term,
 sec_code}`, and `candidates bigint[]` — ids that nearly matched, so triage is
 a choice rather than a search. Resolution stamps `resolved_to`, `resolved_at`
@@ -406,7 +410,7 @@ merge — leaves them stale until it is called.
 | `instructor_term_grades` | Per-instructor, per-term totals | `/grades/summary` | yes |
 | `dept_codes` | `select distinct left(course_code, 4) from courses`. Predates the migrations | `/deptList` | yes |
 | `instructor_match_queue_detail` | Open queue entries with candidates hydrated to JSON and each one's grade-row and section counts — the counts are what make triage a decision rather than a coin flip | `/v1/admin/instructors/queue` | no |
-| `instructor_match_auto_resolved` | Queue entries settled without a human; the review surface for `override_instructor_match()`. `outcome = created` is the higher-risk set | *(no code consumer — SQL by hand)* | no |
+| `instructor_match_auto_resolved` | Queue entries settled without a human; the review surface for `override_instructor_match()`. `outcome = created` (the record is newer than the queue entry) is the higher-risk set | *(no code consumer — SQL by hand)* | no |
 | `instructor_course_terms` | Which terms an instructor taught which course | *(no code consumer)* | yes |
 | `rating_sensitivity_sweep` | The rating model at 2/4/8-year half-lives, for comparing rankings. Expensive — run deliberately, never on a page load | *(no code consumer)* | no |
 

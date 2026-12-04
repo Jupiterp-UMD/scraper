@@ -236,6 +236,13 @@ looks correct and is empty.
 | 7 | Grade instructor backfill, which refreshes the grade matviews | `scripts/backfill_instructor_ids.py` |
 | 8 | Triage `instructor_match_queue` | admin UI |
 
+Reducing the queue after the fact (December 2026) is three steps, in this
+order: push `20261203120000_reduce_instructor_triage.sql`; run
+`scripts/merge_duplicate_instructors.py` (lists only; `--apply` merges); then
+`scripts/backfill_instructor_ids.py`, which now creates a record for a name
+with nothing similar and closes the entries the merges unblocked.
+`tests/resolver_rules.sql` checks the resolver against a local database.
+
 Step 5 is the one that cannot be redone. PlanetTerp is no longer being updated
 and if it goes offline before the snapshot runs, the baseline ratings are gone
 permanently. Until it runs, no professor displays a rating: the migration
