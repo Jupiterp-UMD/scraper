@@ -244,6 +244,21 @@ order: push `20261203120000_reduce_instructor_triage.sql`; run
 with nothing similar and closes the entries the merges unblocked.
 `tests/resolver_rules.sql` checks the resolver against a local database.
 
+Undoing links between different first names (December 2026, the "Kimi
+Fleming shown as Kelly Fleming" report), after pushing
+`20261207120000_first_name_mismatch.sql`:
+
+```sh
+supabase db query --remote "select * from repair_first_name_aliases()"       # dry run
+supabase db query --remote --yes "select * from repair_first_name_aliases(true)"
+python3 scripts/backfill_previous_term_courses.py --term <each stored term>
+```
+
+The repair refreshes slugs and the grade matviews itself. `section_instructors`
+and `is_active` correct themselves at the next sections run. Names it queues
+show up in the admin triage screen with the record they used to point at as
+the candidate.
+
 Keeping the previous terms' courses (`20261203130000_previous_term_courses.sql`)
 must go in this order, because the scraper runs from `main` every 30 minutes
 and migrations are pushed by hand:

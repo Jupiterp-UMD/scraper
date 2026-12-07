@@ -1,5 +1,6 @@
 -- Behaviour of resolve_instructor() / link_instructor() after
--- 20261203120000_reduce_instructor_triage. Every query returns ZERO ROWS when
+-- 20261203120000_reduce_instructor_triage and 20261207120000_first_name_mismatch,
+-- and of repair_first_name_aliases(). Every query returns ZERO ROWS when
 -- the resolver behaves; each row is a failure, naming the case.
 --
 -- Runs inside a transaction and rolls back, so it is safe against any
@@ -19,7 +20,12 @@ insert into instructors (name, slug, is_active) values
     ('Daniel Zzqlevin',     'zzq-daniel',  false),
     ('Jeffrey Zzqmckinney', 'zzq-jeffrey', false),
     ('Patrick Zzqfleming',  'zzq-patrick', false),
-    ('Paul Zzqfleming',     'zzq-paul',    false);
+    ('Paul Zzqfleming',     'zzq-paul',    false),
+    ('Kelly Zzqfleming',    'zzq-kelly',   true),
+    ('Jia Zzqzheng',        'zzq-jia',     false),
+    ('Yi Ting Zzqhuang',    'zzq-yiting',  false),
+    ('Ross Zzqmiller',      'zzq-ross',    false),
+    ('Larry Zzqherman',     'zzq-larry',   true);
 
 -- first_names_compatible()
 select 'first_names_compatible(' || a || ', ' || b || ') should be ' || want as failure
@@ -86,5 +92,101 @@ select 'Xavier Zzqshrestha should be outcome = created, got ' || coalesce(outcom
   from (select (select outcome from instructor_match_auto_resolved
                  where observed = 'Xavier Zzqshrestha') as outcome) t
  where outcome is distinct from 'created';
+
+-- 20261207120000: one compatible candidate is linked only when the first
+-- names are equivalent -- an initial or a recorded nickname.
+select 'first_names_equivalent(' || a || ', ' || b || ') should be ' || want as failure
+  from (values ('k', 'kelly', true),     ('jeff', 'jeffrey', true),
+               ('larry', 'laurence', true), ('kathy', 'kathryn', true),
+               ('jian', 'jia', false),   ('yu', 'yi', false),
+               ('robert', 'ross', false), ('pc', 'patrick', false)) t(a, b, want)
+ where first_names_equivalent(a, b) is distinct from want;
+
+-- The reported case: Kimi is no candidate for Kelly at all, so she would be
+-- created, never linked.
+select 'Kimi Zzqfleming should resolve to nothing, got ' || coalesce(method, 'null') as failure
+  from resolve_instructor('Kimi Zzqfleming');
+
+select 'K Zzqfleming should still match Kelly by initial' as failure
+ where not exists (select 1 from resolve_instructor('K Zzqfleming') r
+                    join instructors i on i.id = r.instructor_id
+                   where i.slug = 'zzq-kelly' and r.method = 'first_initial');
+
+-- Compatible but spelled-out and not nicknames: a person decides.
+select n || ' should be first_name_mismatch, got ' || coalesce(r.method, 'nothing') as failure
+  from (values ('Jian Zzqzheng'), ('Yu Zzqhuang'), ('Robert Zzqmiller')) t(n)
+  left join lateral resolve_instructor(t.n) r on true
+ where r.method is distinct from 'first_name_mismatch'
+    or r.instructor_id is not null
+    or cardinality(r.candidates) <> 1;
+
+select link_instructor('Jian Zzqzheng', 'testudo', null, true, 202608);
+
+select 'Jian Zzqzheng should be queued against Jia, not linked or created' as failure
+ where not exists (select 1 from instructor_match_queue q
+                    where q.observed = 'Jian Zzqzheng' and q.resolved_at is null
+                      and q.candidates = (select array[id] from instructors where slug = 'zzq-jia'))
+    or exists (select 1 from instructor_aliases where alias_norm = 'jian zzqzheng')
+    or exists (select 1 from instructors where slug like 'jian-zzqzheng%');
+
+-- repair_first_name_aliases(): plant what the old step 3 wrote.
+delete from instructor_match_queue where observed = 'Jian Zzqzheng';
+
+insert into instructor_aliases (alias_norm, alias_raw, instructor_id, source, confidence)
+select v.norm, v.raw, i.id, v.source, v.conf
+  from (values ('kimi zzqfleming',   'Kimi Zzqfleming',   'testudo',   0.7::real, 'zzq-kelly'),
+               ('robert zzqmiller',  'Robert Zzqmiller',  'registrar', 0.7::real, 'zzq-ross'),
+               ('laurence zzqherman','Laurence Zzqherman','registrar', 0.7::real, 'zzq-larry'),
+               ('ross a zzqmiller',  'Ross A Zzqmiller',  'manual',    1.0::real, 'zzq-ross'))
+       as v(norm, raw, source, conf, slug)
+  join instructors i on i.slug = v.slug;
+
+insert into grades (term, course_code, sec_code, instructor_name, total, instructor_id)
+select 202501, 'ZZQ101', v.sec, v.who, 10, i.id
+  from (values ('0101', 'Robert Zzqmiller', 'zzq-ross'),
+               ('0102', 'Ross Zzqmiller',   'zzq-ross'),
+               ('0201', 'Laurence Zzqherman','zzq-larry'))
+       as v(sec, who, slug)
+  join instructors i on i.slug = v.slug;
+
+create temp table dry as select * from repair_first_name_aliases();
+
+select 'dry run: expected ' || want || ' for ' || n || ', got ' || coalesce(got, 'no row') as failure
+  from (values ('Kimi Zzqfleming', 'created'), ('Robert Zzqmiller', 'queued')) t(n, want)
+  left join lateral (select outcome from dry where alias_raw = t.n) d(got) on true
+ where got is distinct from want;
+
+select 'dry run should leave ' || alias_raw || ' alone' as failure
+  from dry where alias_raw in ('Laurence Zzqherman', 'Ross A Zzqmiller');
+
+select 'dry run changed something' as failure
+ where not exists (select 1 from instructor_aliases where alias_norm = 'kimi zzqfleming')
+    or exists (select 1 from instructors where slug like 'kimi-zzqfleming%')
+    or exists (select 1 from grades where course_code = 'ZZQ101' and instructor_id is null);
+
+select 'Robert Zzqmiller dry run should report 1 grade row, got ' || grade_rows as failure
+  from dry where alias_raw = 'Robert Zzqmiller' and grade_rows <> 1;
+
+select * from repair_first_name_aliases(true);
+
+select 'Kimi Zzqfleming should now have her own record' as failure
+ where not exists (select 1 from instructor_aliases a join instructors i on i.id = a.instructor_id
+                    where a.alias_norm = 'kimi zzqfleming' and i.slug like 'kimi-zzqfleming%');
+
+select 'Robert Zzqmiller should be queued against Ross, his grade detached' as failure
+ where exists (select 1 from instructor_aliases where alias_norm = 'robert zzqmiller')
+    or not exists (select 1 from instructor_match_queue
+                    where observed = 'Robert Zzqmiller' and resolved_at is null
+                      and (context->>'previously')::bigint = (select id from instructors where slug = 'zzq-ross'))
+    or (select instructor_id from grades where course_code = 'ZZQ101' and sec_code = '0101') is not null;
+
+select 'repair touched a row it should not have: ' || sec_code as failure
+  from grades g join instructors i on i.id = g.instructor_id
+ where g.course_code = 'ZZQ101'
+   and (g.sec_code, i.slug) not in (('0102', 'zzq-ross'), ('0201', 'zzq-larry'));
+
+select 'repair removed a nickname or manual alias' as failure
+ where (select count(*) from instructor_aliases
+         where alias_norm in ('laurence zzqherman', 'ross a zzqmiller')) <> 2;
 
 rollback;
