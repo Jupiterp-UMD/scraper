@@ -283,3 +283,20 @@ Step 5 is the one that cannot be redone. PlanetTerp is no longer being updated
 and if it goes offline before the snapshot runs, the baseline ratings are gone
 permanently. Until it runs, no professor displays a rating: the migration
 recomputes ratings from PlanetTerp columns that are still empty.
+
+### Co-taught sections (December 2026)
+
+The registrar writes a co-taught section as `Last, First; Last, First`. The
+first person listed stays in `grades.instructor_name` / `instructor_id`; the
+others are rows of `grade_coinstructors`, credited through
+`instructor_aliases`. The per-instructor grade views read `grade_attributions`,
+the union of the two. Splitting the rows loaded before the parser understood
+this, after pushing `20261208120000_grade_coinstructors.sql`:
+
+```sh
+supabase db query --remote --yes "select * from repair_coinstructor_names()"   # dry run
+printf "begin;\nset local statement_timeout = '20min';\nselect * from repair_coinstructor_names(true);\ncommit;\n" > /tmp/apply.sql
+supabase db query --remote --yes -f /tmp/apply.sql
+```
+
+`db/tests/coinstructors.sql` checks it against a local database.

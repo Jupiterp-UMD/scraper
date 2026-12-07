@@ -82,8 +82,8 @@ def apply_testudo_attribution(
 
     Only rows the registrar did not name are touched, and only where their
     current attribution is weaker than `testudo`. A section Testudo lists with
-    two instructors takes the first: the grade table holds one name per row,
-    and picking the first is what the registrar's own exports do.
+    several instructors takes the first as `instructor_name`, as the
+    registrar's own exports do, and the rest as co-instructors.
     """
     from names import is_denylisted, normalize_name
 
@@ -108,12 +108,14 @@ def apply_testudo_attribution(
             counts["unmatched"] += 1
             continue
 
-        chosen = next((n for n in names if not is_denylisted(n)), None)
-        if chosen is None:
+        real = [n.strip() for n in names if not is_denylisted(n)]
+        if not real:
             counts["denylisted"] += 1
             continue
+        chosen = real[0]
 
-        record["instructor_name"] = chosen.strip()
+        record["instructor_name"] = chosen
+        record["coinstructors"] = real[1:]
         record["instructor_source"] = SOURCE_TESTUDO
         record["_instructor_norm"] = normalize_name(chosen)
         counts["upgraded"] += 1
@@ -160,14 +162,10 @@ def resolve_instructor_ids(client, records: list[dict], term: int) -> dict[str, 
     counts = {"linked": 0, "queued": 0}
     seen: dict[str, int | None] = {}
 
-    for record in records:
-        raw = record.get("instructor_name")
-        if not raw or is_denylisted(raw):
-            continue
+    def resolve(record: dict, raw: str) -> int | None:
         normalized = normalize_name(raw)
         if normalized is None:
-            continue
-
+            return None
         if normalized not in seen:
             source = (
                 SOURCE_TESTUDO
@@ -190,8 +188,17 @@ def resolve_instructor_ids(client, records: list[dict], term: int) -> dict[str, 
             ).execute().data)
             seen[normalized] = instructor_id
             counts["linked" if instructor_id is not None else "queued"] += 1
+        return seen[normalized]
 
-        record["instructor_id"] = seen[normalized]
+    for record in records:
+        raw = record.get("instructor_name")
+        if raw and not is_denylisted(raw) and normalize_name(raw) is not None:
+            record["instructor_id"] = resolve(record, raw)
+        # Co-instructors are credited through the alias that resolving
+        # writes, so they need resolving but no id stored.
+        for co in record.get("coinstructors") or []:
+            if not is_denylisted(co):
+                resolve(record, co)
 
     return counts
 

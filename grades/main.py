@@ -206,6 +206,7 @@ def run_ingest(args: argparse.Namespace) -> int:
             # instructor_id: existing links survive the upsert, new rows are
             # left for the backfill.
             db.upsert_grades(client, records, write_instructor_ids=False)
+            db.replace_coinstructors(client, records)
             db.record_ingest(client, report, digest)
         else:
             all_records.extend(records)
@@ -299,6 +300,7 @@ def run_ingest_term(args: argparse.Namespace) -> int:
     print(f"  instructors: {counts['linked']} linked, {counts['queued']} queued for a human")
 
     db.upsert_grades(client, records, write_instructor_ids=True)
+    db.replace_coinstructors(client, records)
     db.record_ingest(client, report, digest)
     print(f"  wrote {len(records)} rows")
 

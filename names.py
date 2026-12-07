@@ -164,11 +164,14 @@ def natural_name(raw: str | None) -> str | None:
     Mirrors `natural_name()` in grades/parse.py, which predates this module and
     is kept there so the parser has no imports outside its own directory.
     Returns None for blank input; a name with no comma is returned unchanged.
+    For a co-taught cell ("Last, First; Last, First") the first person listed.
     """
-    value = (raw or "").strip()
-    if not value:
-        return None
-    if "," not in value:
-        return value
-    last, rest = value.split(",", 1)
-    return f"{rest.strip()} {last.strip()}".strip()
+    for part in (raw or "").split(";"):
+        value = part.strip()
+        if not value:
+            continue
+        if "," not in value:
+            return value
+        last, rest = value.split(",", 1)
+        return f"{rest.strip()} {last.strip()}".strip()
+    return None

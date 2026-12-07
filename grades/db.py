@@ -93,6 +93,35 @@ def upsert_grades(client: "Client", records: list[dict], *, write_instructor_ids
     return len(rows)
 
 
+def replace_coinstructors(client: "Client", records: list[dict]) -> int:
+    """
+    Write each term's co-instructors: every name after the first that the
+    registrar (or Testudo) listed for a section. Call after `upsert_grades`;
+    the rows reference the grade rows.
+
+    One `replace_grade_coinstructors` call per term, which swaps the term's
+    rows in a single statement. A term's co-instructors are entirely
+    determined by its file, so replacing rather than upserting is what keeps
+    a name the registrar later dropped from lingering.
+    """
+    by_term: dict[int, list[dict]] = {}
+    for record in records:
+        rows = by_term.setdefault(record["term"], [])
+        for position, name in enumerate(record.get("coinstructors") or [], start=2):
+            rows.append({
+                "course_code": record["course_code"],
+                "sec_code": record["sec_code"],
+                "position": position,
+                "instructor_name": name,
+            })
+    written = 0
+    for term, rows in by_term.items():
+        written += client.rpc(
+            "replace_grade_coinstructors", {"p_term": term, "p_rows": rows}
+        ).execute().data or 0
+    return written
+
+
 def delete_term(client: "Client", term: int) -> None:
     """
     Remove every row for one term.

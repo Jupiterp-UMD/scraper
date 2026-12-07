@@ -359,22 +359,40 @@ def normalize_section(raw: str) -> str | None:
     return value
 
 
-def natural_name(raw: str) -> str | None:
+def natural_names(raw: str | None) -> list[str]:
+    """
+    Every instructor in a registrar cell, in "First Middle Last" order.
+
+    A co-taught section is written "Van der Weele, Corine; Sukharev, Sergei I.":
+    people separated by semicolons, each "Last, First Middle". Splitting the
+    whole cell on its first comma, as this once did, filed the section under
+    "Corine; Sukharev, Sergei I. Van der Weele". Mirrored in SQL by
+    registrar_natural_names().
+    """
+    names = []
+    for part in (raw or "").split(";"):
+        value = part.strip()
+        if not value:
+            continue
+        if "," in value:
+            last, rest = value.split(",", 1)
+            value = f"{rest.strip()} {last.strip()}".strip()
+        names.append(value)
+    return names
+
+
+def natural_name(raw: str | None) -> str | None:
     """
     Convert the registrar's "Last, First Middle" to the "First Middle Last"
     order that Testudo and PlanetTerp use, so the value can be matched against
     `sections.instructors` and `instructors.name`.
 
     Returns None for blank input. Names without a comma (a bare surname such as
-    "Koppel") are returned unchanged.
+    "Koppel") are returned unchanged. For a co-taught cell, the first person
+    listed; `natural_names()` gives them all.
     """
-    value = (raw or "").strip()
-    if not value:
-        return None
-    if "," not in value:
-        return value
-    last, rest = value.split(",", 1)
-    return f"{rest.strip()} {last.strip()}".strip()
+    names = natural_names(raw)
+    return names[0] if names else None
 
 
 def carry_tier(from_sec: str, to_sec: str) -> str:
@@ -458,6 +476,7 @@ def parse_file(path: str | Path, term: int | None = None) -> tuple[list[dict], P
     seen: set[tuple[str, str]] = set()
     carry_course: str | None = None
     carry_name: str | None = None
+    carry_co: list[str] = []
     carry_sec: str | None = None
     unknown_fills: set[str] = set()
 
@@ -496,7 +515,7 @@ def parse_file(path: str | Path, term: int | None = None) -> tuple[list[dict], P
         # the same course. State resets at every course boundary; the files are
         # strictly grouped by course, so a course is never revisited.
         if course != carry_course:
-            carry_course, carry_name, carry_sec = course, None, None
+            carry_course, carry_name, carry_co, carry_sec = course, None, [], None
 
         fill_tier = SOURCE_REPORTED
         if "_fill_source" in mapping:
@@ -510,19 +529,27 @@ def parse_file(path: str | Path, term: int | None = None) -> tuple[list[dict], P
                 )
             fill_tier = FILL_SOURCE_TIERS.get(fill_source) or SOURCE_COURSE
 
-        reported_name = natural_name(instructor_raw)
+        # First listed in `instructor_name`, the rest as co-instructors. A
+        # carried row inherits the whole list: a discussion of a co-taught
+        # lecture belongs to both teachers.
+        reported_names = natural_names(instructor_raw)
+        reported_name = reported_names[0] if reported_names else None
+        coinstructors: list[str] = []
         if reported_name and fill_tier != SOURCE_REPORTED:
             # A gradefix fill: the registrar printed nothing here, so the raw
             # column stays null and the row is never a carry source.
             instructor_raw = None
             instructor_name = reported_name
+            coinstructors = reported_names[1:]
             instructor_source = fill_tier
         elif reported_name:
             instructor_name = reported_name
+            coinstructors = reported_names[1:]
             instructor_source = SOURCE_REPORTED
-            carry_name, carry_sec = reported_name, sec_code
+            carry_name, carry_co, carry_sec = reported_name, reported_names[1:], sec_code
         elif carry_name:
             instructor_name = carry_name
+            coinstructors = list(carry_co)
             instructor_source = carry_tier(carry_sec, sec_code)
         else:
             instructor_name = None
@@ -537,6 +564,8 @@ def parse_file(path: str | Path, term: int | None = None) -> tuple[list[dict], P
             "instructor": instructor_raw or None,
             "instructor_name": instructor_name,
             "instructor_source": instructor_source,
+            # Second and later instructors listed; grade_coinstructors.
+            "coinstructors": coinstructors,
         }
 
         if instructor_source == SOURCE_REPORTED:
