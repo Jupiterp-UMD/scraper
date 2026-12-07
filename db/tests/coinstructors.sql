@@ -38,6 +38,13 @@ select 'instructor_course_terms should list ZZQ170 for Sergei' as failure
  where not exists (select 1 from instructor_course_terms c join instructors i on i.id = c.instructor_id
                     where i.slug = 'zzq-sergei' and c.course_code = 'ZZQ170');
 
+-- What the API asks: one professor's terms by slug, which now filters
+-- grade_attributions directly.
+select 'instructor_term_grades by slug should give Sergei 1 section' as failure
+ where (select section_count from instructor_term_grades where instructor_slug = 'zzq-sergei') is distinct from 1
+    or (select count(*) from course_instructor_grades_all
+         where course_code = 'ZZQ170' and instructor = 'Sergei Zzqsukharev') <> 1;
+
 select refresh_grade_matviews();
 
 select 'instructor_grades should credit Sergei with 1 section' as failure
