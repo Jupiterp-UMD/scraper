@@ -1,5 +1,6 @@
 -- Behaviour of resolve_instructor() / link_instructor() after
--- 20261203120000_reduce_instructor_triage and 20261207120000_first_name_mismatch,
+-- 20261203120000_reduce_instructor_triage, 20261207120000_first_name_mismatch
+-- and 20261207130000_candidate_initial_alias,
 -- and of repair_first_name_aliases(). Every query returns ZERO ROWS when
 -- the resolver behaves; each row is a failure, naming the case.
 --
@@ -128,6 +129,24 @@ select 'Jian Zzqzheng should be queued against Jia, not linked or created' as fa
                       and q.candidates = (select array[id] from instructors where slug = 'zzq-jia'))
     or exists (select 1 from instructor_aliases where alias_norm = 'jian zzqzheng')
     or exists (select 1 from instructors where slug like 'jian-zzqzheng%');
+
+-- 20261207130000: a candidate's own initial alias does not vouch for every
+-- first name with that letter...
+insert into instructors (name, slug, is_active) values ('Richard Zzqbell', 'zzq-richard', false);
+insert into instructor_aliases (alias_norm, alias_raw, instructor_id, source, confidence)
+select 'r zzqbell', 'R Zzqbell', id, 'registrar', 0.7 from instructors where slug = 'zzq-richard';
+
+select 'Rebecca Zzqbell should be first_name_mismatch, got ' || coalesce(method, 'nothing') as failure
+  from (select (select method from resolve_instructor('Rebecca Zzqbell')) as method) t
+ where method is distinct from 'first_name_mismatch';
+
+-- ...but a candidate only ever seen as an initial still matches.
+insert into instructors (name, slug, is_active) values ('S Zzqwalsh', 'zzq-s-walsh', false);
+
+select 'Shane Zzqwalsh should match the initial-only S Zzqwalsh' as failure
+ where not exists (select 1 from resolve_instructor('Shane Zzqwalsh') r
+                    join instructors i on i.id = r.instructor_id
+                   where i.slug = 'zzq-s-walsh' and r.method = 'first_initial');
 
 -- repair_first_name_aliases(): plant what the old step 3 wrote.
 delete from instructor_match_queue where observed = 'Jian Zzqzheng';
