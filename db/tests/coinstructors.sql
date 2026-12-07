@@ -85,6 +85,15 @@ select 202301, 'ZZQ200', s, raw, 'Mia; Zzqlee, Carol Zzqmoeller', src, 10, 10,
 insert into instructor_match_queue (observed, source)
 values ('Mia; Zzqlee, Carol Zzqmoeller', 'registrar');
 
+-- What blocked the first production dry run: a plain spelling aliased to the
+-- junk record, and resolved queue history pointing at it.
+insert into instructor_aliases (alias_norm, alias_raw, instructor_id, source, confidence)
+select 'mia q zzqmoeller', 'Mia Q Zzqmoeller', id, 'registrar', 0.9 from instructors where slug = 'zzq-junk';
+insert into grades (term, course_code, sec_code, instructor_name, instructor_source, total, a, instructor_id)
+select 202301, 'ZZQ300', '0101', 'Mia Q Zzqmoeller', 'reported', 10, 10, id from instructors where slug = 'zzq-junk';
+insert into instructor_match_queue (observed, source, resolved_at, resolved_by, resolved_to)
+select 'Mia Q Zzqmoeller', 'registrar', now(), 'backfill', id from instructors where slug = 'zzq-junk';
+
 create temp table dry as select * from repair_coinstructor_names();
 
 select 'dry run changed something' as failure
@@ -110,6 +119,10 @@ select 'ZZQ200 ' || sec_code || ' not split correctly: ' || coalesce(instructor_
 select 'Carol Zzqlee should be credited after the repair' as failure
  where not exists (select 1 from grade_attributions ga join instructors i on i.id = ga.instructor_id
                     where ga.course_code = 'ZZQ200' and i.name = 'Carol Zzqlee');
+
+select 'Mia Q Zzqmoeller''s grade row should now belong to a real record' as failure
+ where (select i.name from grades g join instructors i on i.id = g.instructor_id
+         where g.course_code = 'ZZQ300') is distinct from 'Mia Zzqmoeller';
 
 select 'the mangled record, alias and queue entry should be gone' as failure
  where exists (select 1 from instructors where slug = 'zzq-junk')
