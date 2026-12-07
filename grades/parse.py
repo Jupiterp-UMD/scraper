@@ -366,18 +366,17 @@ def natural_names(raw: str | None) -> list[str]:
     A co-taught section is written "Van der Weele, Corine; Sukharev, Sergei I.":
     people separated by semicolons, each "Last, First Middle". Splitting the
     whole cell on its first comma, as this once did, filed the section under
-    "Corine; Sukharev, Sergei I. Van der Weele". Mirrored in SQL by
-    registrar_natural_names().
+    "Corine; Sukharev, Sergei I. Van der Weele".
     """
     names = []
     for part in (raw or "").split(";"):
         value = part.strip()
-        if not value:
-            continue
         if "," in value:
             last, rest = value.split(",", 1)
             value = f"{rest.strip()} {last.strip()}".strip()
-        names.append(value)
+        # Checked after reordering: a part that is only a comma is no one.
+        if value:
+            names.append(value)
     return names
 
 

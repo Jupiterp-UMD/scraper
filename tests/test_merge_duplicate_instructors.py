@@ -111,11 +111,13 @@ def test_ignores_candidates_whose_first_name_does_not_fit():
 # --all: every record, with departments standing in for a queue entry. Real
 # pairs from the December 2026 sweep.
 
-def _rec(name: str, depts=(), grade_rows: int = 0, sections: int = 0,
-         rating=None, reviews: int = 0) -> dict:
-    return {"id": next(_next_id), "name": name, "depts": set(depts),
-            "grade_rows": grade_rows, "sections": sections,
-            "pt_average_rating": rating, "pt_review_count": reviews}
+def _rec(name: str, courses=(), grade_rows: int = 0, sections: int = 0,
+         rating=None, reviews: int = 0, site_reviews: int = 0) -> dict:
+    # A bare department ("PLCY") stands for some course in it nobody else taught.
+    courses = {c if len(c) > 4 else f"{c}{next(_next_id)}" for c in courses}
+    return {"id": next(_next_id), "name": name, "courses": courses,
+            "depts": {c[:4] for c in courses}, "grade_rows": grade_rows, "sections": sections,
+            "pt_average_rating": rating, "pt_review_count": reviews, "site_reviews": site_reviews}
 
 
 def _plan_all(*recs: dict, surname_count: int = 2, **kwargs):
@@ -123,16 +125,45 @@ def _plan_all(*recs: dict, surname_count: int = 2, **kwargs):
     return plan_all_merges({r["id"]: r for r in recs}, surnames, **kwargs)
 
 
-def test_all_merges_a_same_department_pair_with_a_moderately_common_surname():
-    plans, skipped = _plan_all(_rec("Mark Graham", {"PLCY"}, 3),
-                               _rec("Mark Stephen Graham", {"PLCY"}, 9), surname_count=14)
+def test_all_merges_a_same_course_pair_with_a_moderately_common_surname():
+    plans, skipped = _plan_all(_rec("Mark Graham", {"PLCY610"}, 3),
+                               _rec("Mark Stephen Graham", {"PLCY610"}, 9), surname_count=14)
     assert len(plans) == 1 and not skipped
     assert plans[0].keep["name"] == "Mark Stephen Graham"
 
 
+def test_all_same_department_alone_needs_a_rare_surname():
+    plans, skipped = _plan_all(_rec("Mark Graham", {"PLCY"}, 3),
+                               _rec("Mark Stephen Graham", {"PLCY"}, 9), surname_count=14)
+    assert not plans and "common surname" in skipped[0][1]
+
+
 def test_all_never_merges_different_departments():
-    plans, skipped = _plan_all(_rec("Gregory Ball", {"PSYC"}), _rec("Gregory Kendall-Ball", {"JOUR"}))
+    plans, skipped = _plan_all(_rec("Gregory Ball", {"PSYC"}), _rec("Gregory Kendall Ball", {"JOUR"}))
     assert not plans and skipped[0][1] == "different departments"
+
+
+def test_all_never_merges_a_hyphenated_surname():
+    plans, skipped = _plan_all(_rec("Nadya Barnes", {"AASP200"}), _rec("Nadya Ramel-Barnes", {"AASP200"}))
+    assert not plans and skipped[0][1] == "hyphenated surname"
+
+
+def test_all_never_merges_after_a_short_first_name():
+    plans, skipped = _plan_all(_rec("Yi Guo", {"CMSC420"}), _rec("Yi Ming Guo", {"CMSC420"}))
+    assert not plans and "short first name" in skipped[0][1]
+
+
+def test_all_site_reviews_count_as_course_data():
+    # Reviews alone put "Jose Calderon" in CMSC, away from a SPAN namesake.
+    plans, skipped = _plan_all(_rec("Jose Calderon", {"CMSC131"}, site_reviews=5),
+                               _rec("Jose Rafael Calderon", {"SPAN301"}))
+    assert not plans and skipped[0][1] == "different departments"
+
+
+def test_all_never_merges_two_records_with_site_reviews():
+    plans, skipped = _plan_all(_rec("Lena Crain", {"ENES100"}, site_reviews=1),
+                               _rec("Lena Kavaliauskas Crain", {"ENES100"}, site_reviews=2))
+    assert not plans and "site reviews" in skipped[0][1]
 
 
 def test_all_merges_an_empty_record_only_under_a_rare_surname():
@@ -152,16 +183,21 @@ def test_all_planetterp_conflict_needs_the_flag_and_a_shared_department():
     pair = (_rec("John Tobin", {"ENGL", "CMLT"}, rating=4.5, reviews=8),
             _rec("John Constantine Tobin", {"ENGL"}, 24, rating=5.0, reviews=10))
     plans, skipped = _plan_all(*pair, surname_count=4)
-    assert not plans and "--force-same-dept-pt" in skipped[0][1]
-    plans, _ = _plan_all(*pair, surname_count=4, force_same_dept_pt=True)
+    assert not plans and "--force-pair" in skipped[0][1]
+    keep, merge = pair[1]["id"], pair[0]["id"]
+    plans, _ = _plan_all(*pair, surname_count=4, force_pairs=frozenset({(keep, merge)}))
     assert len(plans) == 1 and plans[0].force
+    # Named the other way round, the pair is not the one a person checked.
+    plans, _ = _plan_all(*pair, surname_count=4, force_pairs=frozenset({(merge, keep)}))
+    assert not plans
 
 
 def test_all_planetterp_conflict_across_departments_is_never_forced():
     # "Jose Calderon"'s PlanetTerp reviews were for CMSC; Naharro-Calderon teaches SPAN.
-    plans, skipped = _plan_all(_rec("Jose Calderon", {"CMSC"}, rating=4.62, reviews=63),
-                               _rec("Jose Naharro-Calderon", {"SPAN"}, rating=4.0, reviews=3),
-                               surname_count=4, force_same_dept_pt=True)
+    a = _rec("Jose Calderon", {"CMSC"}, rating=4.62, reviews=63)
+    b = _rec("Jose Naharro Calderon", {"SPAN"}, rating=4.0, reviews=3)
+    plans, _ = _plan_all(a, b, surname_count=4,
+                         force_pairs=frozenset({(a["id"], b["id"]), (b["id"], a["id"])}))
     assert not plans
 
 

@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "grades"))
 
 from grades.db import replace_coinstructors  # noqa: E402
-from grades.ingest_term import apply_testudo_attribution  # noqa: E402
+from grades.ingest_term import apply_testudo_attribution, resolve_instructor_ids  # noqa: E402
 from grades.parse import natural_name, natural_names, parse_file  # noqa: E402
 from names import natural_name as names_natural_name  # noqa: E402
 
@@ -126,3 +126,39 @@ def test_a_term_with_no_coinstructors_is_still_replaced() -> None:
     replace_coinstructors(client, [{"term": 202508, "course_code": "CMSC132",
                                     "sec_code": "0101", "coinstructors": []}])
     assert client.calls == [("replace_grade_coinstructors", {"p_term": 202508, "p_rows": []})]
+
+
+def test_natural_names_drops_parts_that_are_only_a_comma() -> None:
+    assert natural_names("Smith, John; ,") == ["John Smith"]
+    assert natural_names(", ; Doe, Jane") == ["Jane Doe"]
+
+
+class _FakeRpc:
+    def __init__(self, calls: list, name: str, params: dict):
+        self.calls, self.name, self.params = calls, name, params
+
+    def execute(self):
+        self.calls.append((self.name, self.params))
+        return type("R", (), {"data": 7})()
+
+
+class _FakeClient:
+    def __init__(self):
+        self.calls: list = []
+
+    def rpc(self, name: str, params: dict):
+        return _FakeRpc(self.calls, name, params)
+
+
+def test_ingest_resolves_every_coinstructor_once_and_skips_denylisted() -> None:
+    client = _FakeClient()
+    records = [
+        {"course_code": "ZZQ101", "sec_code": "0101", "instructor_name": "Corine Weele",
+         "instructor_source": "reported", "coinstructors": ["Sergei Sukharev", "TBA"]},
+        {"course_code": "ZZQ101", "sec_code": "0102", "instructor_name": "Ana Zed",
+         "instructor_source": "reported", "coinstructors": ["Corine Weele"]},
+    ]
+    resolve_instructor_ids(client, records, 202401)
+    observed = [p["observed"] for name, p in client.calls if name == "link_instructor"]
+    assert observed == ["Corine Weele", "Sergei Sukharev", "Ana Zed"]
+    assert records[1]["instructor_id"] == 7

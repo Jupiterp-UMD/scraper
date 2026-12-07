@@ -244,20 +244,17 @@ order: push `20261203120000_reduce_instructor_triage.sql`; run
 with nothing similar and closes the entries the merges unblocked.
 `tests/resolver_rules.sql` checks the resolver against a local database.
 
-Undoing links between different first names (December 2026, the "Kimi
-Fleming shown as Kelly Fleming" report), after pushing
-`20261207120000_first_name_mismatch.sql`:
+Links between different first names (December 2026, the "Kimi Fleming shown
+as Kelly Fleming" report) were undone by a one-off repair in
+`20261207120000_first_name_mismatch.sql`, applied in production on
+2026-12-07. `20261208140000` dropped it; the resolver itself no longer makes
+such links (`db/tests/resolver_rules.sql`).
 
-```sh
-supabase db query --remote "select * from repair_first_name_aliases()"       # dry run
-supabase db query --remote --yes "select * from repair_first_name_aliases(true)"
-python3 scripts/backfill_previous_term_courses.py --term <each stored term>
-```
-
-The repair refreshes slugs and the grade matviews itself. `section_instructors`
-and `is_active` correct themselves at the next sections run. Names it queues
-show up in the admin triage screen with the record they used to point at as
-the candidate.
+Duplicates no longer blocking any queue entry are found with
+`scripts/merge_duplicate_instructors.py --all`, which lists nested-name pairs
+across every record with the courses that vouch for them, and holds back the
+rest with a reason. A pair PlanetTerp rated separately is merged only once a
+person has read both pages' reviews and passes `--force-pair KEEP:MERGE`.
 
 Keeping the previous terms' courses (`20261203130000_previous_term_courses.sql`)
 must go in this order, because the scraper runs from `main` every 30 minutes
@@ -290,13 +287,9 @@ The registrar writes a co-taught section as `Last, First; Last, First`. The
 first person listed stays in `grades.instructor_name` / `instructor_id`; the
 others are rows of `grade_coinstructors`, credited through
 `instructor_aliases`. The per-instructor grade views read `grade_attributions`,
-the union of the two. Splitting the rows loaded before the parser understood
-this, after pushing `20261208120000_grade_coinstructors.sql`:
+the union of the two. Rows loaded before the parser understood this were split
+by a one-off repair in `20261208120000`/`20261208130000`, applied in
+production on 2026-12-07 and dropped by `20261208140000`. Names containing `;`
+are denylisted, so a mangled name can no longer become a record.
 
-```sh
-supabase db query --remote --yes "select * from repair_coinstructor_names()"   # dry run
-printf "begin;\nset local statement_timeout = '20min';\nselect * from repair_coinstructor_names(true);\ncommit;\n" > /tmp/apply.sql
-supabase db query --remote --yes -f /tmp/apply.sql
-```
-
-`db/tests/coinstructors.sql` checks it against a local database.
+`db/tests/coinstructors.sql` checks the attribution and matview staleness against a local database.

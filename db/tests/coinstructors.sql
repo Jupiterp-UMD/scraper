@@ -1,4 +1,4 @@
--- Co-instructor credit (20261208120000_grade_coinstructors). Every query
+-- Co-instructor credit (20261208120000_grade_coinstructors, 20261208140000). Every query
 -- returns ZERO ROWS when things behave; each row is a failure, naming the
 -- case. Runs in a transaction and rolls back.
 --
@@ -7,16 +7,6 @@
 
 \set ON_ERROR_STOP on
 begin;
-
--- registrar_natural_names()
-select 'registrar_natural_names(' || raw || ') = ' || got::text || ', want ' || want::text as failure
-  from (values
-          ('Van der Weele, Corine; Sukharev, Sergei I.', array['Corine Van der Weele', 'Sergei I. Sukharev']),
-          ('Walsh, Shane Bolles',                        array['Shane Bolles Walsh']),
-          ('Koppel',                                     array['Koppel']),
-          ('Walsh, Shane;',                              array['Shane Walsh'])) t(raw, want),
-       lateral (select registrar_natural_names(t.raw) as got) g
- where got is distinct from want;
 
 -- Fixtures: two teachers, one section co-taught, one taught alone.
 insert into instructors (name, slug, is_active) values
@@ -69,64 +59,42 @@ select 'replace_grade_coinstructors should have replaced the term' as failure
 select 'Hana Zzqnewname should be offered to the backfill' as failure
  where not exists (select 1 from unlinked_instructor_names(100000, 0) where name_norm = 'hana zzqnewname');
 
--- repair_coinstructor_names(): plant the old damage.
-insert into instructors (name, slug, is_active) values
-    ('Mia; Zzqlee, Carol Zzqmoeller', 'zzq-junk', false),
-    ('Mia Zzqmoeller', 'zzq-mia', false);
+-- Someone listed at two co-instructor positions is still credited once.
+select replace_grade_coinstructors(202401, '[
+    {"course_code": "ZZQ170", "sec_code": "0101", "position": 2, "instructor_name": "Sergei Zzqsukharev"},
+    {"course_code": "ZZQ170", "sec_code": "0101", "position": 3, "instructor_name": "Sergei Zzqsukharev"}
+]'::jsonb);
+
+select 'Sergei listed twice should be credited once, at position 2' as failure
+ where (select array_agg(position) from grade_attributions ga join instructors i on i.id = ga.instructor_id
+         where i.slug = 'zzq-sergei' and ga.course_code = 'ZZQ170') is distinct from array[2::smallint];
+
+-- The matviews go stale when co-instructor rows change...
+select refresh_grade_matviews();
+create temp table gen as select generation from grade_matview_state;
+
+select replace_grade_coinstructors(202401, '[
+    {"course_code": "ZZQ170", "sec_code": "0101", "position": 2, "instructor_name": "Hana Zzqnewname"}
+]'::jsonb);
+
+select 'writing grade_coinstructors should mark the grade matviews stale' as failure
+ where (select generation from grade_matview_state) = (select generation from gen);
+
+-- ...and when an alias that credits one appears, but not for any other alias.
+select refresh_grade_matviews();
+truncate gen; insert into gen select generation from grade_matview_state;
+
+insert into instructors (name, slug, is_active) values ('Otto Zzqunrelated', 'zzq-otto', false);
 insert into instructor_aliases (alias_norm, alias_raw, instructor_id, source, confidence)
-select normalize_name(name), name, id, 'registrar', 1.0 from instructors where slug in ('zzq-junk', 'zzq-mia');
+select 'otto zzqunrelated', 'Otto Zzqunrelated', id, 'testudo', 1.0 from instructors where slug = 'zzq-otto';
 
-insert into grades (term, course_code, sec_code, instructor, instructor_name, instructor_source, total, a, instructor_id)
-select 202301, 'ZZQ200', s, raw, 'Mia; Zzqlee, Carol Zzqmoeller', src, 10, 10,
-       (select id from instructors where slug = 'zzq-junk')
-  from (values ('0101', 'Zzqmoeller, Mia; Zzqlee, Carol', 'reported'),
-               ('0102', null, 'lead')) v(s, raw, src);
+select 'an alias no co-instructor reads should not mark the matviews stale' as failure
+ where (select generation from grade_matview_state) <> (select generation from gen);
 
-insert into instructor_match_queue (observed, source)
-values ('Mia; Zzqlee, Carol Zzqmoeller', 'registrar');
-
--- What blocked the first production dry run: a plain spelling aliased to the
--- junk record, and resolved queue history pointing at it.
 insert into instructor_aliases (alias_norm, alias_raw, instructor_id, source, confidence)
-select 'mia q zzqmoeller', 'Mia Q Zzqmoeller', id, 'registrar', 0.9 from instructors where slug = 'zzq-junk';
-insert into grades (term, course_code, sec_code, instructor_name, instructor_source, total, a, instructor_id)
-select 202301, 'ZZQ300', '0101', 'Mia Q Zzqmoeller', 'reported', 10, 10, id from instructors where slug = 'zzq-junk';
-insert into instructor_match_queue (observed, source, resolved_at, resolved_by, resolved_to)
-select 'Mia Q Zzqmoeller', 'registrar', now(), 'backfill', id from instructors where slug = 'zzq-junk';
+select 'hana zzqnewname', 'Hana Zzqnewname', id, 'testudo', 1.0 from instructors where slug = 'zzq-otto';
 
-create temp table dry as select * from repair_coinstructor_names();
-
-select 'dry run changed something' as failure
- where not exists (select 1 from instructors where slug = 'zzq-junk')
-    or exists (select 1 from grade_coinstructors where course_code = 'ZZQ200');
-
-select 'dry run should report 2 rows split, got ' || coalesce(n::text, 'none') as failure
-  from (select (select n from dry where step = 'grade rows split') as n) t
- where n is distinct from 2;
-
-select * from repair_coinstructor_names(true);
-
-select 'ZZQ200 ' || sec_code || ' not split correctly: ' || coalesce(instructor_name, 'null') as failure
-  from grades g
- where g.course_code = 'ZZQ200'
-   and (g.instructor_name <> 'Mia Zzqmoeller'
-        or g.instructor_id is distinct from (select id from instructors where slug = 'zzq-mia')
-        or not exists (select 1 from grade_coinstructors c
-                        where c.term = g.term and c.course_code = g.course_code
-                          and c.sec_code = g.sec_code and c.position = 2
-                          and c.instructor_name = 'Carol Zzqlee'));
-
-select 'Carol Zzqlee should be credited after the repair' as failure
- where not exists (select 1 from grade_attributions ga join instructors i on i.id = ga.instructor_id
-                    where ga.course_code = 'ZZQ200' and i.name = 'Carol Zzqlee');
-
-select 'Mia Q Zzqmoeller''s grade row should now belong to a real record' as failure
- where (select i.name from grades g join instructors i on i.id = g.instructor_id
-         where g.course_code = 'ZZQ300') is distinct from 'Mia Zzqmoeller';
-
-select 'the mangled record, alias and queue entry should be gone' as failure
- where exists (select 1 from instructors where slug = 'zzq-junk')
-    or exists (select 1 from instructor_aliases where alias_raw like '%;%')
-    or exists (select 1 from instructor_match_queue where observed like '%;%' and resolved_at is null);
+select 'linking a co-instructor name should mark the matviews stale' as failure
+ where (select generation from grade_matview_state) = (select generation from gen);
 
 rollback;

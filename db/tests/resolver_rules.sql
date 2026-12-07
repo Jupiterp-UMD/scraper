@@ -1,7 +1,7 @@
 -- Behaviour of resolve_instructor() / link_instructor() after
 -- 20261203120000_reduce_instructor_triage, 20261207120000_first_name_mismatch
--- and 20261207130000_candidate_initial_alias,
--- and of repair_first_name_aliases(). Every query returns ZERO ROWS when
+-- 20261207130000_candidate_initial_alias and
+-- 20261208140000_coinstructor_review_followups. Every query returns ZERO ROWS when
 -- the resolver behaves; each row is a failure, naming the case.
 --
 -- Runs inside a transaction and rolls back, so it is safe against any
@@ -148,64 +148,35 @@ select 'Shane Zzqwalsh should match the initial-only S Zzqwalsh' as failure
                     join instructors i on i.id = r.instructor_id
                    where i.slug = 'zzq-s-walsh' and r.method = 'first_initial');
 
--- repair_first_name_aliases(): plant what the old step 3 wrote.
-delete from instructor_match_queue where observed = 'Jian Zzqzheng';
-
+-- 20261208140000: every spelled-out name of the candidate must agree, not
+-- just one. "sam" is a nickname of both Samantha and Samuel.
+insert into instructors (name, slug, is_active) values ('Samantha Zzqlee', 'zzq-samantha', false);
 insert into instructor_aliases (alias_norm, alias_raw, instructor_id, source, confidence)
-select v.norm, v.raw, i.id, v.source, v.conf
-  from (values ('kimi zzqfleming',   'Kimi Zzqfleming',   'testudo',   0.7::real, 'zzq-kelly'),
-               ('robert zzqmiller',  'Robert Zzqmiller',  'registrar', 0.7::real, 'zzq-ross'),
-               ('laurence zzqherman','Laurence Zzqherman','registrar', 0.7::real, 'zzq-larry'),
-               ('ross a zzqmiller',  'Ross A Zzqmiller',  'manual',    1.0::real, 'zzq-ross'))
-       as v(norm, raw, source, conf, slug)
-  join instructors i on i.slug = v.slug;
+select 'sam zzqlee', 'Sam Zzqlee', id, 'testudo', 0.7 from instructors where slug = 'zzq-samantha';
 
-insert into grades (term, course_code, sec_code, instructor_name, total, instructor_id)
-select 202501, 'ZZQ101', v.sec, v.who, 10, i.id
-  from (values ('0101', 'Robert Zzqmiller', 'zzq-ross'),
-               ('0102', 'Ross Zzqmiller',   'zzq-ross'),
-               ('0201', 'Laurence Zzqherman','zzq-larry'))
-       as v(sec, who, slug)
-  join instructors i on i.slug = v.slug;
+select 'Samuel Zzqlee should be first_name_mismatch against Samantha, got ' || coalesce(method, 'nothing') as failure
+  from (select (select method from resolve_instructor('Samuel Zzqlee')) as method) t
+ where method is distinct from 'first_name_mismatch';
 
-create temp table dry as select * from repair_first_name_aliases();
+select 'Sam Zzqlee and Sammy Zzqlee should still match Samantha' as failure
+ where (select count(*) from (values ('Sammy Zzqlee'), ('S Zzqlee')) t(n)
+          join lateral resolve_instructor(t.n) r on true
+          join instructors i on i.id = r.instructor_id
+         where i.slug = 'zzq-samantha') <> 2;
 
-select 'dry run: expected ' || want || ' for ' || n || ', got ' || coalesce(got, 'no row') as failure
-  from (values ('Kimi Zzqfleming', 'created'), ('Robert Zzqmiller', 'queued')) t(n, want)
-  left join lateral (select outcome from dry where alias_raw = t.n) d(got) on true
- where got is distinct from want;
+-- The reported case once more, with the shape that linked it in production:
+-- Kelly had been seen as "K Fleming", which made her a candidate for any K-.
+insert into instructor_aliases (alias_norm, alias_raw, instructor_id, source, confidence)
+select 'k zzqfleming', 'K Zzqfleming', id, 'registrar', 0.7 from instructors where slug = 'zzq-kelly';
 
-select 'dry run should leave ' || alias_raw || ' alone' as failure
-  from dry where alias_raw in ('Laurence Zzqherman', 'Ross A Zzqmiller');
+select 'Kimi Zzqfleming should be first_name_mismatch against Kelly, got ' || coalesce(method, 'nothing') as failure
+  from (select (select method from resolve_instructor('Kimi Zzqfleming')) as method) t
+ where method is distinct from 'first_name_mismatch';
 
-select 'dry run changed something' as failure
- where not exists (select 1 from instructor_aliases where alias_norm = 'kimi zzqfleming')
-    or exists (select 1 from instructors where slug like 'kimi-zzqfleming%')
-    or exists (select 1 from grades where course_code = 'ZZQ101' and instructor_id is null);
-
-select 'Robert Zzqmiller dry run should report 1 grade row, got ' || grade_rows as failure
-  from dry where alias_raw = 'Robert Zzqmiller' and grade_rows <> 1;
-
-select * from repair_first_name_aliases(true);
-
-select 'Kimi Zzqfleming should now have her own record' as failure
- where not exists (select 1 from instructor_aliases a join instructors i on i.id = a.instructor_id
-                    where a.alias_norm = 'kimi zzqfleming' and i.slug like 'kimi-zzqfleming%');
-
-select 'Robert Zzqmiller should be queued against Ross, his grade detached' as failure
- where exists (select 1 from instructor_aliases where alias_norm = 'robert zzqmiller')
-    or not exists (select 1 from instructor_match_queue
-                    where observed = 'Robert Zzqmiller' and resolved_at is null
-                      and (context->>'previously')::bigint = (select id from instructors where slug = 'zzq-ross'))
-    or (select instructor_id from grades where course_code = 'ZZQ101' and sec_code = '0101') is not null;
-
-select 'repair touched a row it should not have: ' || sec_code as failure
-  from grades g join instructors i on i.id = g.instructor_id
- where g.course_code = 'ZZQ101'
-   and (g.sec_code, i.slug) not in (('0102', 'zzq-ross'), ('0201', 'zzq-larry'));
-
-select 'repair removed a nickname or manual alias' as failure
- where (select count(*) from instructor_aliases
-         where alias_norm in ('laurence zzqherman', 'ross a zzqmiller')) <> 2;
+-- Several registrar names run together never become a record.
+select 'a name with ";" should be denylisted' as failure
+ where link_instructor('Mia; Zzqlee, Carol Zzqmoeller', 'registrar', null, true, 202301) is not null
+    or exists (select 1 from instructors where name like '%;%')
+    or exists (select 1 from instructor_match_queue where observed like '%;%' and resolved_at is null);
 
 rollback;
