@@ -43,6 +43,13 @@ jobs:
                 env:
                     DATABASE_URL: ${{ secrets.DATABASE_URL }}
                     DATABASE_KEY: ${{ secrets.DATABASE_KEY }}
+                    # Lets main.py open an issue when catalog_guard.py refuses
+                    # a scrape that lost a department.
+                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                # A --term bump compares the new term's departments against
+                # the outgoing term's, and catalog_guard.py may refuse a real
+                # drop. If it does, run once by hand with --allow-department-drop.
+                #
                 # --term must match in sections.yml and courses.yml: the swap files
                 # the outgoing term into previous_term_courses whenever it changes,
                 # so two different values would flip it on every run. Bump both

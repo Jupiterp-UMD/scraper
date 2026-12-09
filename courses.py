@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from progress import CourseScrapingProgress
 import requests
+import time
 
 # Logging progress
 course_progress = CourseScrapingProgress(interval=5)
@@ -84,15 +85,36 @@ def course_info(course: str, course_doc: BeautifulSoup):
         "description": description,
     }
 
+def _course_ids(course_doc: BeautifulSoup) -> list[str]:
+    return [x.get_text() for x in course_doc.find_all(class_="course-id")]
+
+# Extra fetches of a department page that came back with no courses, and the
+# pause before each one.
+#
+# Testudo sometimes answers 200 with a page that holds no courses. On
+# 2026-12-09 at 08:20 UTC the 12-hourly run got that for CMSC and COMM. Each page
+# came back in under 5 seconds, where the real ~500 KB page takes over 15 to
+# parse. send_request() only retries on the status code, so both departments
+# were filed as having no courses, and replace_catalog() deleted all 162 of
+# them until a hand-run rescrape 13 hours later. A department really can be
+# listed with nothing offered, so an empty page is retried, not refused.
+# check_department_counts() in catalog_guard.py stops the write if the page
+# stays empty for a department the database has courses for.
+EMPTY_PAGE_RETRIES = 2
+EMPTY_PAGE_BACKOFF_SECONDS = 3
+
 def get_courses_for_dept(dept: str, term: str):
     course_progress.mark_dept_sending_req(dept)
-    course_doc = send_request(f"https://app.testudo.umd.edu/soc/{term}/{dept}")
+    uri = f"https://app.testudo.umd.edu/soc/{term}/{dept}"
+    course_doc = send_request(uri)
+    course_ids = _course_ids(course_doc)
+    for attempt in range(EMPTY_PAGE_RETRIES):
+        if course_ids:
+            break
+        time.sleep(EMPTY_PAGE_BACKOFF_SECONDS * (attempt + 1))
+        course_doc = send_request(uri)
+        course_ids = _course_ids(course_doc)
     course_progress.mark_dept_parsing(dept)
-
-    # Get all course IDs
-    course_ids = list(
-        map(lambda x: x.get_text(),
-            course_doc.find_all(class_="course-id")))
     course_progress.increment_courses_resolved(len(course_ids))
 
     # Get all course info and return
