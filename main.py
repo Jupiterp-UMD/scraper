@@ -3,7 +3,9 @@ from courses import scrape_courses, get_depts
 from sections import scrape_sections
 from instructor_registry import reconcile_instructors
 from db import replace_catalog, download_course_codes
+from catalog_guard import check_department_counts, DepartmentDropError
 from dotenv import load_dotenv
+import os
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Scrape Testudo Schedule of Classes")
@@ -12,7 +14,22 @@ def parse_args():
     parser.add_argument("--department", help="Specific department (e.g., CMSC)")
     parser.add_argument("--courses", action="store_true", help="Scrape, parse, and upload all courses")
     parser.add_argument("--sections", action="store_true", help="Scrape, parse, and upload all sections; if `--courses` is not enabled, uses list of courses already present in courses database")
+    parser.add_argument("--allow-department-drop", action="store_true", help="Write the catalog even if a department lost most of its courses compared with the database (e.g. after a --term bump); see catalog_guard.py")
     return parser.parse_args()
+
+def guard_department_counts(course_data):
+    previous = [c["course_code"] for c in download_course_codes(None)]
+    try:
+        check_department_counts(course_data, previous)
+    except DepartmentDropError as error:
+        print(error.detail)
+        # Opens an issue the same way a failed ci.py check does. The workflow
+        # failing on its own only notifies whoever last edited the cron
+        # schedule.
+        if os.environ.get("GITHUB_TOKEN"):
+            from ci import send_alert
+            send_alert("a department lost its courses", error.detail)
+        raise
 
 def main():
     load_dotenv()
@@ -36,6 +53,11 @@ def main():
     # list of courses from DB.
     if args.courses:
         course_data = scrape_courses(args.term, deptCodes)
+        # A whole-catalog scrape replaces every department's courses, so a
+        # department misread as empty would be deleted. Compare against what
+        # the database has before anything is written.
+        if not args.department and not args.print_output and not args.allow_department_drop:
+            guard_department_counts(course_data)
     elif args.sections:
         course_data = download_course_codes(args.department)
     else:
