@@ -30,12 +30,14 @@ def print_as_table(data, wrap_width=36):
     rows = [item.values() for item in wrapped_data]
     print(tabulate(rows, headers=headers, tablefmt="grid"))
 
-def replace_catalog(depts, courses, sections, print_output):
+def replace_catalog(depts, courses, sections, print_output, term=None):
     '''
     Replace the scraped catalog in one transaction through the
     `replace_catalog()` database function.
 
     Pass None for any table this run does not replace; it is left as it is.
+    `term` files the courses in `course_details`, which keeps them after the
+    next term's scrape drops them from `courses`.
     Doesn't upload if `print_output` is enabled.
 
     The tables used to be replaced with a delete and then an insert per table,
@@ -68,7 +70,29 @@ def replace_catalog(depts, courses, sections, print_output):
         "p_departments": dept_rows,
         "p_courses": courses,
         "p_sections": sections,
+        "p_term": term,
     }).execute()
+
+def record_course_details(courses, term, print_output):
+    '''
+    Record a term's courses in `course_details` and nothing else.
+
+    For loading a term other than the live one: the catalog the site reads is
+    not touched, and details already recorded from a newer term are kept. See
+    supabase/migrations/20261220180000_course_details.sql.
+    '''
+    if print_output:
+        print_as_table(courses)
+        return
+    if len(courses) == 0:
+        raise ValueError("refusing to record an empty scrape")
+
+    client = get_supabase_client()
+    written = client.rpc("record_course_details", {
+        "p_courses": courses,
+        "p_term": term,
+    }).execute().data
+    print(f"Course details recorded or updated: {written}")
 
 def download_course_codes(dept_opt: str | None):
     # Continues to send requests until the API returns less than 500.
